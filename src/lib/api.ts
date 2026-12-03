@@ -300,10 +300,10 @@ export async function deleteStudent(studentId: string) {
     .eq('id', studentId)
     .maybeSingle();
 
-  // 영상 파일 먼저 지운다 (경로: {student_id}/…)
-  const { data: files } = await supabase.storage.from(BUCKET).list(studentId);
+  // 영상·사진 파일 먼저 지운다 (경로: {student_id}/…)
+  const { data: files } = await supabase.storage.from(BUCKET).list(studentId, { limit: 1000 });
   if (files?.length) {
-    await supabase.storage.from(BUCKET).remove(files.map((f) => `${studentId}/${f.name}`));
+    await supabase.storage.from(BUCKET).remove(files.filter((f) => f.id).map((f) => `${studentId}/${f.name}`));
   }
 
   const { error } = await supabase.from('students').delete().eq('id', studentId);
@@ -385,6 +385,92 @@ export async function uploadVideoNative(
   const { error } = await supabase.storage.from(BUCKET).upload(path, form as any, { upsert: false });
   if (error) fail('영상을 올리지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
   return path;
+}
+
+/* ───────── 수업 사진 ─────────
+   lessons 행에 컬럼을 더하지 않는다. 사진은 이름으로 수업에 묶인다.
+   경로: {student_id}/{lesson_id}-p1.jpg — 영상과 같은 비공개 버킷, 같은 RLS.
+   어머님은 자기 아이 폴더만 목록·서명 URL을 얻을 수 있다. */
+
+/** 사진 한 장 상한 (아이폰 원본 사진도 들어가는 크기) */
+export const PHOTO_MAX_BYTES = 20 * 1024 * 1024;
+
+const extOf = (filename: string, fallback: string) =>
+  (filename.split('.').pop() ?? '').toLowerCase().replace(/[^a-z0-9]/g, '') || fallback;
+
+const LESSON_PHOTO_RE =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-p(\d{1,3})\.[a-z0-9]+$/i;
+
+export const lessonPhotoPath = (studentId: string, lessonId: string, index: number, filename: string) =>
+  `${studentId}/${lessonId}-p${index}.${extOf(filename, 'jpg')}`;
+
+/** 웹 — 파일 선택(input)에서 고른 사진 */
+export async function uploadLessonPhoto(
+  studentId: string,
+  lessonId: string,
+  file: Blob | File,
+  filename: string,
+  index: number,
+): Promise<string> {
+  if ((file as File).size > PHOTO_MAX_BYTES) fail('사진 한 장은 20MB 이하로 올려 주세요.');
+  const path = lessonPhotoPath(studentId, lessonId, index, filename);
+  const type = (file as File).type || `image/${extOf(filename, 'jpeg')}`;
+  const { error } = await supabase.storage.from(BUCKET).upload(path, file, {
+    contentType: type,
+    upsert: true,
+  });
+  if (error) {
+    if (/exceeded the maximum allowed size/i.test(error.message))
+      fail('사진이 너무 큽니다. 20MB 이하로 올려 주세요.');
+    fail('사진을 올리지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+  }
+  return path;
+}
+
+/** 앱(네이티브) — 사진첩·카메라에서 고른 사진 */
+export async function uploadLessonPhotoNative(
+  studentId: string,
+  lessonId: string,
+  uri: string,
+  filename: string,
+  mime: string,
+  index: number,
+): Promise<string> {
+  const path = lessonPhotoPath(studentId, lessonId, index, filename);
+  const form = new FormData();
+  form.append('file', { uri, name: filename, type: mime } as any);
+  const { error } = await supabase.storage.from(BUCKET).upload(path, form as any, { upsert: true });
+  if (error) fail('사진을 올리지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+  return path;
+}
+
+/** 수업 id → 사진 경로 목록. 파일 이름 규칙에서 읽는다. */
+export type LessonPhotos = Record<string, string[]>;
+
+export async function listLessonPhotos(studentId: string): Promise<LessonPhotos> {
+  const rows: { lessonId: string; index: number; path: string }[] = [];
+  try {
+    const { data, error } = await supabase.storage.from(BUCKET).list(studentId, {
+      limit: 1000,
+      sortBy: { column: 'name', order: 'asc' },
+    });
+    if (error || !data) return {};
+    data.forEach((f) => {
+      const m = LESSON_PHOTO_RE.exec(f.name);
+      if (!m) return;
+      rows.push({ lessonId: m[1].toLowerCase(), index: Number(m[2]), path: `${studentId}/${f.name}` });
+    });
+  } catch {
+    return {};
+  }
+
+  const byLesson: LessonPhotos = {};
+  rows
+    .sort((a, b) => a.index - b.index)
+    .forEach((r) => {
+      (byLesson[r.lessonId] ??= []).push(r.path);
+    });
+  return byLesson;
 }
 
 /* ───────── Kids Play 단어장 ───────── */
@@ -473,9 +559,12 @@ export async function deleteKidsWord(id: string) {
   if (error) fail('단어를 삭제하지 못했습니다.');
 }
 
-/** 비공개 버킷의 영상은 서명 URL로만 열린다. (4시간) */
-export async function videoUrl(path: string): Promise<string> {
+/** 비공개 버킷의 파일은 서명 URL로만 열린다. (4시간) */
+async function signedUrl(path: string, what: '영상' | '사진'): Promise<string> {
   const { data, error } = await supabase.storage.from(BUCKET).createSignedUrl(path, 60 * 60 * 4);
-  if (error || !data?.signedUrl) fail('영상을 열지 못했습니다.');
+  if (error || !data?.signedUrl) fail(`${what}을 열지 못했습니다.`);
   return data!.signedUrl;
 }
+
+export const videoUrl = (path: string) => signedUrl(path, '영상');
+export const photoUrl = (path: string) => signedUrl(path, '사진');

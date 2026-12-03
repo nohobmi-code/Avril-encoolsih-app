@@ -19,10 +19,11 @@ Expo(React Native) 한 벌의 코드로 **iOS · Android · Web**에서 같은 �
 | Parent | 회원가입 | 어머님이 **아이 이름 · 나이/반 · 아이디 · 비밀번호**로 직접 신청 → **선생님 승인 대기** 화면 |
 | Parent | 환영 | 로그인 직후 “안녕, ○○야!” 문구와 별빛·링·페이드 업 애니메이션 |
 | Parent | 수업 영상 | 그 아이의 수업 영상만. 비공개 버킷의 **서명 URL**로 재생(4시간) |
+| Parent | 수업 사진 | 선생님이 올린 사진을 날짜별로. 누르면 화면 가득 **크게 보기**(이전·다음) |
 | Parent | 수업노트 | 날짜별 노트 — 오늘의 주제, 관찰, 오늘의 표현, 집에서 5분 미션 |
 | Parent | 비밀번호 변경 | 방 화면 아래 **ACCOUNT → 비밀번호 변경** (초기 비밀번호를 받은 어머님도 직접 교체) |
 | Teacher | 스튜디오 | **선생님 계정 로그인 필수**. 가입 승인 대기 · 아이 방 목록 · 새 학생 등록 · 방 삭제 · 비밀번호 변경 |
-| Teacher | 아이 전용 방 | 실제 영상 파일 업로드 + 주제·핵심 단어·관찰·미션 작성 → 저장하면 그 아이 계정에만 반영 |
+| Teacher | 아이 전용 방 | 실제 영상 파일 업로드 + **사진 여러 장 업로드** + 주제·핵심 단어·관찰·미션 작성 → 저장하면 그 아이 계정에만 반영 |
 
 ## 2. 서버 (Supabase)
 
@@ -140,6 +141,15 @@ src/screens/Kids.tsx         아이 모드(단어 카드·퀴즈·스탬프)
 - 웹: 숨은 `<input type="file" accept="video/*">`로 파일 선택 → `storage.upload`
 - iOS/Android: `expo-image-picker` 갤러리/카메라 → RN FormData 업로드
 - 재생: 웹은 `<video>`, 앱은 `expo-video`. 모두 `createSignedUrl`로 받은 4시간짜리 URL을 씁니다.
+
+### 사진
+
+- 업로드 경로: `lesson-videos/{student_id}/{lesson_id}-p1.jpg` — **영상과 같은 비공개 버킷**을 쓰고, 파일 이름에 수업 id를 넣어 그 수업에 묶습니다. (테이블 컬럼 추가 없음 — 기존 스키마·RLS 그대로)
+- 웹(아이폰 사파리 포함): 숨은 `<input type="file" accept="image/*" multiple>` → 사진첩·파일에서 **여러 장 한 번에** 선택 → `storage.upload`
+- iOS/Android: `expo-image-picker` 사진첩 다중 선택(`allowsMultipleSelection`) 또는 카메라 한 장 → RN FormData 업로드
+- 화면: Teacher Studio에서 20장까지 고르고 미리보기·한 장씩 지우기. 저장하면 노트를 먼저 만들고 그 수업 id로 사진을 한 장씩 올립니다.
+- 어머님 화면: 수업마다 `PHOTOGRAPHS` 격자 → 누르면 화면 가득 크게 보기(이전·다음). 수업노트 탭에도 사진 줄이 붙습니다.
+- 권한: `storage.objects`의 기존 경로 정책(`{내 student_id}/…`)이 그대로 적용되어, 어머님은 자기 아이 폴더의 사진만 목록·서명 URL을 얻습니다. 다른 아이 폴더는 빈 목록이고 서명 URL도 발급되지 않습니다.
 
 ## 6. 남은 일 / 메모
 

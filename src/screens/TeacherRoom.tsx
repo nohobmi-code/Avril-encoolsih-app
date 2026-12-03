@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { C, F, S, body, eyebrow } from '../theme';
 import { Colophon, Field, Header, Meta, PrimaryButton, Rule, Sparkle, TextLink } from '../components/ui';
@@ -8,8 +8,11 @@ import {
   createLesson,
   deleteStudent,
   getStudent,
+  listLessonPhotos,
   listLessons,
   todayISO,
+  uploadLessonPhoto,
+  uploadLessonPhotoNative,
   uploadVideo,
   uploadVideoNative,
 } from '../lib/api';
@@ -17,8 +20,13 @@ import { koreanDate, shortDate, useStore } from '../store';
 import { Lesson, Student } from '../types';
 
 type Picked = { name: string; size?: number; file?: File | Blob; uri?: string; mime?: string };
+/** 고른 사진 + 화면에 보여 줄 미리보기(웹은 object URL, 앱은 기기 uri) */
+type PhotoPick = Picked & { preview: string };
 
 const mb = (bytes?: number) => (bytes ? `${(bytes / 1024 / 1024).toFixed(1)}MB` : '');
+
+/** 사진 여러 장을 한 번에 고를 수 있는 상한 — 저장은 한 장씩 올린다. */
+const MAX_PHOTOS = 20;
 
 export default function TeacherRoomScreen({
   studentId,
@@ -30,6 +38,7 @@ export default function TeacherRoomScreen({
   const { reload } = useStore();
   const [student, setStudent] = useState<Student | null>(null);
   const [lessons, setLessons] = useState<Lesson[]>([]);
+  const [photoCounts, setPhotoCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
 
   const [topic, setTopic] = useState('');
@@ -37,22 +46,34 @@ export default function TeacherRoomScreen({
   const [comment, setComment] = useState('');
   const [mission, setMission] = useState('');
   const [video, setVideo] = useState<Picked | null>(null);
+  const [photos, setPhotos] = useState<PhotoPick[]>([]);
   const [hint, setHint] = useState('');
   const [progress, setProgress] = useState('');
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
+  const [savedPhotos, setSavedPhotos] = useState(0);
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  const inputRef = useRef<any>(null);
+  const videoInputRef = useRef<any>(null);
+  const photoInputRef = useRef<any>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [s, rows] = await Promise.all([getStudent(studentId), listLessons(studentId)]);
+      const [s, rows, taken] = await Promise.all([
+        getStudent(studentId),
+        listLessons(studentId),
+        listLessonPhotos(studentId),
+      ]);
       setStudent(s);
       setLessons(rows);
+      const counts: Record<string, number> = {};
+      Object.keys(taken).forEach((id) => {
+        counts[id] = taken[id].length;
+      });
+      setPhotoCounts(counts);
     } catch {
       setHint('아이 방을 불러오지 못했습니다.');
     } finally {
@@ -69,7 +90,7 @@ export default function TeacherRoomScreen({
     setProgress('');
     try {
       if (Platform.OS === 'web') {
-        inputRef.current?.click();
+        videoInputRef.current?.click();
         return;
       }
       const perm =
@@ -97,6 +118,93 @@ export default function TeacherRoomScreen({
     }
   };
 
+  /** 사진 — 웹은 사진첩·파일에서 여러 장, 앱은 사진첩 다중 선택 또는 카메라 한 장. */
+  const pickPhotos = async (from: 'library' | 'camera') => {
+    setHint('');
+    setProgress('');
+    setDone(false);
+    try {
+      if (Platform.OS === 'web') {
+        photoInputRef.current?.click();
+        return;
+      }
+      const perm =
+        from === 'camera'
+          ? await ImagePicker.requestCameraPermissionsAsync()
+          : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        setHint('카메라·사진 접근 권한이 필요합니다. 기기 설정에서 허용해 주세요.');
+        return;
+      }
+      const res =
+        from === 'camera'
+          ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.85 })
+          : await ImagePicker.launchImageLibraryAsync({
+              mediaTypes: ['images'],
+              allowsMultipleSelection: true,
+              selectionLimit: MAX_PHOTOS,
+              quality: 0.85,
+            });
+      if (res.canceled || !res.assets?.length) return;
+      const picked: PhotoPick[] = res.assets.slice(0, MAX_PHOTOS).map((a, i) => ({
+        uri: a.uri,
+        preview: a.uri,
+        name: a.fileName || `class-photo-${Date.now()}-${i + 1}.jpg`,
+        size: a.fileSize,
+        mime: a.mimeType ?? 'image/jpeg',
+      }));
+      addPhotos(picked);
+    } catch {
+      setHint('사진을 불러오지 못했습니다. 다시 시도해 주세요.');
+    }
+  };
+
+  const addPhotos = (picked: PhotoPick[]) => {
+    setPhotos((prev) => {
+      const room = MAX_PHOTOS - prev.length;
+      if (room <= 0) {
+        setHint(`사진은 한 번에 ${MAX_PHOTOS}장까지 올릴 수 있습니다.`);
+        return prev;
+      }
+      if (picked.length > room) setHint(`사진은 한 번에 ${MAX_PHOTOS}장까지 올릴 수 있습니다.`);
+      return [...prev, ...picked.slice(0, room)];
+    });
+  };
+
+  const removePhoto = (index: number) => {
+    setPhotos((prev) => {
+      const target = prev[index];
+      if (target && target.preview.startsWith('blob:')) {
+        try {
+          URL.revokeObjectURL(target.preview);
+        } catch {
+          /* 미리보기 정리 실패는 무시한다. */
+        }
+      }
+      return prev.filter((_, i) => i !== index);
+    });
+  };
+
+  const resetForm = () => {
+    setTopic('');
+    setWords('');
+    setComment('');
+    setMission('');
+    setVideo(null);
+    setPhotos((prev) => {
+      prev.forEach((p) => {
+        if (p.preview.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(p.preview);
+          } catch {
+            /* 무시 */
+          }
+        }
+      });
+      return [];
+    });
+  };
+
   const save = async () => {
     if (saving) return;
     setHint('');
@@ -119,7 +227,7 @@ export default function TeacherRoomScreen({
         .split(',')
         .map((w) => w.trim())
         .filter(Boolean);
-      await createLesson({
+      const lesson = await createLesson({
         studentId,
         title: topic,
         summary: comment,
@@ -127,13 +235,29 @@ export default function TeacherRoomScreen({
         words: list,
         videoPath: path,
       });
+
+      // 사진은 수업을 저장한 뒤 그 수업 id로 한 장씩 올린다.
+      let uploaded = 0;
+      const failed: string[] = [];
+      for (let i = 0; i < photos.length; i += 1) {
+        const ph = photos[i];
+        setProgress(`사진 ${i + 1}/${photos.length}장 올리는 중…`);
+        try {
+          if (ph.file) await uploadLessonPhoto(studentId, lesson.id, ph.file, ph.name, i + 1);
+          else await uploadLessonPhotoNative(studentId, lesson.id, ph.uri!, ph.name, ph.mime ?? 'image/jpeg', i + 1);
+          uploaded += 1;
+        } catch {
+          failed.push(ph.name);
+        }
+      }
+      setSavedPhotos(uploaded);
+
       setProgress('');
-      setTopic('');
-      setWords('');
-      setComment('');
-      setMission('');
-      setVideo(null);
+      resetForm();
       setDone(true);
+      if (failed.length) {
+        setHint(`노트는 저장됐지만 사진 ${failed.length}장은 올라가지 않았습니다. 다시 올려 주세요.`);
+      }
       await load();
     } catch (e) {
       setProgress('');
@@ -158,10 +282,11 @@ export default function TeacherRoomScreen({
 
   const name = student?.name ?? '';
 
-  const webInput =
-    Platform.OS === 'web'
-      ? React.createElement('input', {
-          ref: inputRef,
+  const webInputs =
+    Platform.OS === 'web' ? (
+      <>
+        {React.createElement('input', {
+          ref: videoInputRef,
           type: 'file',
           accept: 'video/*',
           style: { display: 'none' },
@@ -170,12 +295,35 @@ export default function TeacherRoomScreen({
             if (f) setVideo({ file: f, name: f.name, size: f.size, mime: f.type });
             if (e?.target) e.target.value = '';
           },
-        })
-      : null;
+        })}
+        {React.createElement('input', {
+          ref: photoInputRef,
+          type: 'file',
+          accept: 'image/*',
+          multiple: true,
+          style: { display: 'none' },
+          onChange: (e: any) => {
+            const files: File[] = Array.from(e?.target?.files ?? []);
+            if (files.length) {
+              addPhotos(
+                files.map((f, i) => ({
+                  file: f,
+                  name: f.name || `class-photo-${Date.now()}-${i + 1}.jpg`,
+                  size: f.size,
+                  mime: f.type || 'image/jpeg',
+                  preview: URL.createObjectURL(f),
+                })),
+              );
+            }
+            if (e?.target) e.target.value = '';
+          },
+        })}
+      </>
+    ) : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: C.paper }}>
-      {webInput}
+      {webInputs}
       <Header folio={`03 — ${name || 'STUDIO'}`} onBack={onBack} />
       <ScrollView
         contentContainerStyle={{ paddingHorizontal: S.pad, paddingTop: 22, paddingBottom: 44 }}
@@ -191,7 +339,7 @@ export default function TeacherRoomScreen({
         <View style={{ flexDirection: 'row', marginTop: 12 }}>
           <View style={{ width: 1, backgroundColor: C.sage, opacity: 0.5, marginRight: 12 }} />
           <Text style={s.privacy}>
-            여기 올린 영상과 노트는 {name}의 어머님 계정에만 보입니다.{'\n'}
+            여기 올린 영상·사진과 노트는 {name}의 어머님 계정에만 보입니다.{'\n'}
             다른 아이의 방으로는 복사되지 않습니다.
           </Text>
         </View>
@@ -240,9 +388,68 @@ export default function TeacherRoomScreen({
           </View>
         </View>
 
-        {/* 02 노트 */}
+        {/* 02 사진 */}
         <View style={{ marginTop: 30, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2 }]}>02 · LESSON NOTE</Text>
+          <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2 }]}>02 · CLASS PHOTOS</Text>
+          <Meta style={{ color: photos.length ? C.clay : C.ink40 }}>
+            {photos.length ? `${photos.length} / ${MAX_PHOTOS}` : 'JPG · HEIC · PNG'}
+          </Meta>
+        </View>
+        <View style={{ marginTop: 10 }}>
+          {photos.length ? (
+            <View>
+              <View style={s.photoGrid}>
+                {photos.map((p, i) => (
+                  <View key={`${p.name}-${i}`} style={s.photoCell}>
+                    <Image source={{ uri: p.preview }} style={s.photoImg} resizeMode="cover" />
+                    <Pressable onPress={() => removePhoto(i)} style={s.photoRemove} hitSlop={6}>
+                      <Text style={s.photoRemoveText}>×</Text>
+                    </Pressable>
+                  </View>
+                ))}
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 12 }}>
+                <Pressable onPress={() => pickPhotos('library')}>
+                  <Text style={s.pick}>{Platform.OS === 'web' ? '사진 더 고르기' : '사진첩에서 더 고르기'}</Text>
+                </Pressable>
+                {Platform.OS !== 'web' ? (
+                  <>
+                    <View style={{ width: 1, height: 10, backgroundColor: C.ruleStrong, marginHorizontal: 14 }} />
+                    <Pressable onPress={() => pickPhotos('camera')}>
+                      <Text style={s.pick}>한 장 찍기</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+                <View style={{ flex: 1 }} />
+                <TextLink label="모두 지우기" onPress={() => setPhotos([])} color={C.ink40} />
+              </View>
+            </View>
+          ) : (
+            <View style={s.upload}>
+              <Text style={s.uploadTitle}>오늘 수업 사진을 올리세요.</Text>
+              <Text style={s.uploadSub}>
+                여러 장을 한 번에 고를 수 있습니다. 영상 없이 사진과 노트만 올려도 됩니다.
+              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 16 }}>
+                <Pressable onPress={() => pickPhotos('library')}>
+                  <Text style={s.pick}>{Platform.OS === 'web' ? '사진 선택 (여러 장)' : '사진첩에서 선택'}</Text>
+                </Pressable>
+                {Platform.OS !== 'web' ? (
+                  <>
+                    <View style={{ width: 1, height: 10, backgroundColor: C.ruleStrong, marginHorizontal: 14 }} />
+                    <Pressable onPress={() => pickPhotos('camera')}>
+                      <Text style={s.pick}>촬영하기</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+              </View>
+            </View>
+          )}
+        </View>
+
+        {/* 03 노트 */}
+        <View style={{ marginTop: 30, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2 }]}>03 · LESSON NOTE</Text>
           <Meta style={{ color: C.ink40 }}>BY BOMI</Meta>
         </View>
 
@@ -298,7 +505,7 @@ export default function TeacherRoomScreen({
             </View>
             <Text style={s.doneTitle}>올렸습니다.</Text>
             <Text style={s.doneBody}>
-              {name}의 어머님 계정에 영상과 노트가 도착했습니다.{'\n'}
+              {name}의 어머님 계정에 {savedPhotos ? `사진 ${savedPhotos}장과 ` : ''}영상·노트가 도착했습니다.{'\n'}
               다른 아이의 방에는 아무것도 나타나지 않습니다.
             </Text>
           </View>
@@ -316,18 +523,22 @@ export default function TeacherRoomScreen({
           ) : lessons.length === 0 ? (
             <Text style={s.quiet}>이 방에는 아직 기록이 없습니다.</Text>
           ) : (
-            lessons.map((l) => (
-              <View key={l.id}>
-                <View style={s.recordRow}>
-                  <View style={{ width: 46 }}>
-                    <Text style={s.recordDate}>{shortDate(l.lesson_date)}</Text>
-                    <Text style={s.recordMeta}>{l.video_path ? 'FILM' : 'NOTE'}</Text>
+            lessons.map((l) => {
+              const n = photoCounts[l.id] ?? 0;
+              const marks = [l.video_path ? 'FILM' : '', n ? `PHOTO ${n}` : ''].filter(Boolean);
+              return (
+                <View key={l.id}>
+                  <View style={s.recordRow}>
+                    <View style={{ width: 58 }}>
+                      <Text style={s.recordDate}>{shortDate(l.lesson_date)}</Text>
+                      <Text style={s.recordMeta}>{marks.length ? marks.join(' · ') : 'NOTE'}</Text>
+                    </View>
+                    <Text style={s.recordTitle}>{l.title}</Text>
                   </View>
-                  <Text style={s.recordTitle}>{l.title}</Text>
+                  <Rule />
                 </View>
-                <Rule />
-              </View>
-            ))
+              );
+            })
           )}
         </View>
 
@@ -338,7 +549,7 @@ export default function TeacherRoomScreen({
             {confirmDelete ? (
               <View>
                 <Text style={s.dangerText}>
-                  {name}의 방과 모든 영상·노트를 지웁니다. 되돌릴 수 없습니다.
+                  {name}의 방과 모든 영상·사진·노트를 지웁니다. 되돌릴 수 없습니다.
                 </Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
                   <PrimaryButton label={deleting ? '지우는 중…' : '정말 지우기'} onPress={removeRoom} disabled={deleting} />
@@ -405,6 +616,40 @@ const s = StyleSheet.create({
     fontSize: 18,
     color: C.ink,
     letterSpacing: -0.2,
+  },
+  photoGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  photoCell: {
+    width: '30.5%',
+    aspectRatio: 1,
+    marginRight: '2.5%',
+    marginBottom: 8,
+    borderWidth: S.hair,
+    borderColor: C.ruleStrong,
+    backgroundColor: C.paperShade,
+    overflow: 'hidden',
+  },
+  photoImg: { width: '100%', height: '100%' },
+  photoRemove: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: 22,
+    height: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(250,247,242,0.92)',
+    borderLeftWidth: S.hair,
+    borderBottomWidth: S.hair,
+    borderColor: C.ruleStrong,
+  },
+  photoRemoveText: {
+    fontFamily: F.sans,
+    fontSize: 13,
+    lineHeight: 15,
+    color: C.ink70,
   },
   hint: {
     fontFamily: F.krSans,

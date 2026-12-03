@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { VideoView, useVideoPlayer } from 'expo-video';
 import { C, F, S, body, eyebrow } from '../theme';
 import { Colophon, Field, Header, Meta, PrimaryButton, Rule, Sparkle, Tabs, TextLink } from '../components/ui';
-import { ApiError, MIN_PASSWORD, changePassword, listLessons, videoUrl } from '../lib/api';
+import { ApiError, MIN_PASSWORD, changePassword, listLessonPhotos, listLessons, photoUrl, videoUrl } from '../lib/api';
+import type { LessonPhotos } from '../lib/api';
 import { koreanDate, meaningOf, shortDate, useStore } from '../store';
 import { Lesson } from '../types';
 
@@ -57,6 +58,9 @@ function EmptyStage({ title, caption }: { title: string; caption: string }) {
 export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
   const { student, profile } = useStore();
   const [lessons, setLessons] = useState<Lesson[]>([]);
+  const [photos, setPhotos] = useState<LessonPhotos>({});
+  const [photoUrls, setPhotoUrls] = useState<Record<string, string>>({});
+  const [viewer, setViewer] = useState<{ paths: string[]; index: number } | null>(null);
   const [stage, setStage] = useState<'loading' | 'ready' | 'error'>('loading');
   const [tab, setTab] = useState<'video' | 'note'>('video');
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -104,11 +108,26 @@ export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
     }
     setStage('loading');
     try {
-      const rows = await listLessons(student.id);
+      const [rows, taken] = await Promise.all([listLessons(student.id), listLessonPhotos(student.id)]);
       setLessons(rows);
+      setPhotos(taken);
       setActiveId((prev) => prev ?? rows[0]?.id ?? null);
       setExpanded((prev) => prev ?? rows[0]?.id ?? null);
       setStage('ready');
+      // 사진 서명 URL은 한 번에 받아 둔다. (4시간짜리)
+      const all = Object.values(taken).flat();
+      if (all.length) {
+        const pairs = await Promise.all(
+          all.map(async (p) => {
+            try {
+              return [p, await photoUrl(p)] as const;
+            } catch {
+              return [p, ''] as const;
+            }
+          }),
+        );
+        setPhotoUrls(Object.fromEntries(pairs.filter(([, u]) => Boolean(u))));
+      }
     } catch {
       setStage('error');
     }
@@ -135,6 +154,17 @@ export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
   }, [active?.video_path]);
 
   const hasVideo = Boolean(active?.video_path);
+
+  // 이 날의 사진
+  const activePhotos = (active && photos[active.id]) || [];
+
+  const openViewer = (paths: string[], index: number) => setViewer({ paths, index });
+  const photoTotal = Object.values(photos).reduce((n, list) => n + list.length, 0);
+
+  const marksOf = (l: Lesson) => {
+    const n = photos[l.id]?.length ?? 0;
+    return [l.video_path ? 'FILM' : '', n ? `PHOTO ${n}` : ''].filter(Boolean);
+  };
 
   return (
     <View style={{ flex: 1, backgroundColor: C.paper }}>
@@ -164,7 +194,11 @@ export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
             value={tab}
             onChange={(k) => setTab(k as 'video' | 'note')}
             items={[
-              { key: 'video', label: '수업 영상', sub: `영상 ${lessons.length}` },
+              {
+                key: 'video',
+                label: '영상·사진',
+                sub: photoTotal ? `사진 ${photoTotal}장` : `영상 ${lessons.length}`,
+              },
               { key: 'note', label: '수업노트', sub: `노트 ${lessons.length}` },
             ]}
           />
@@ -227,10 +261,46 @@ export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
               </View>
             ) : null}
 
+            {/* 이 날의 사진 */}
+            <View style={{ marginTop: 26 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
+                <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2 }]}>PHOTOGRAPHS</Text>
+                <Meta style={{ color: C.ink40 }}>{activePhotos.length ? `${activePhotos.length} CUTS` : '—'}</Meta>
+              </View>
+              <Rule />
+              {activePhotos.length ? (
+                <>
+                  <View style={st.grid}>
+                    {activePhotos.map((p, i) => (
+                      <Pressable
+                        key={p}
+                        style={({ pressed }) => [st.gridCell, { opacity: pressed ? 0.75 : 1 }]}
+                        onPress={() => openViewer(activePhotos, i)}
+                      >
+                        {photoUrls[p] ? (
+                          <Image source={{ uri: photoUrls[p] }} style={st.gridImg} resizeMode="cover" />
+                        ) : (
+                          <View style={st.gridPending}>
+                            <Meta style={{ color: C.ink40 }}>{`${i + 1}`.padStart(2, '0')}</Meta>
+                          </View>
+                        )}
+                        <View style={st.gridIndex}>
+                          <Meta style={{ color: C.ink55 }}>{`${i + 1}`.padStart(2, '0')}</Meta>
+                        </View>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Text style={st.hintNote}>사진을 누르면 크게 볼 수 있습니다.</Text>
+                </>
+              ) : (
+                <Text style={st.noneLine}>이 날은 사진이 없습니다.</Text>
+              )}
+            </View>
+
             <View style={{ marginTop: 30 }}>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
                 <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2 }]}>PREVIOUS CLASSES</Text>
-                <Meta style={{ color: C.ink40 }}>{count(lessons.length, 'FILM', 'FILMS')}</Meta>
+                <Meta style={{ color: C.ink40 }}>{count(lessons.length, 'RECORD', 'RECORDS')}</Meta>
               </View>
               <Rule />
               {lessons.map((l) => {
@@ -243,11 +313,18 @@ export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
                     >
                       <View style={{ width: 46 }}>
                         <Text style={[st.rowDate, on && { color: C.clay }]}>{shortDate(l.lesson_date)}</Text>
-                        <Text style={st.rowDur}>{l.video_path ? 'FILM' : 'NOTE'}</Text>
+                        <Text style={st.rowDur}>{marksOf(l).join(' · ') || 'NOTE'}</Text>
                       </View>
                       <View style={{ flex: 1 }}>
                         <Text style={[st.rowTitle, on && { color: C.clay }]}>{l.title}</Text>
-                        <Text style={st.rowMeta}>{l.video_path ? '선생님 업로드 영상' : '수업 기록'}</Text>
+                        <Text style={st.rowMeta}>
+                          {[
+                            l.video_path ? '선생님 업로드 영상' : '',
+                            photos[l.id]?.length ? `사진 ${photos[l.id].length}장` : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') || '수업 기록'}
+                        </Text>
                       </View>
                       <View style={[st.dot, on && { backgroundColor: C.clay, borderColor: C.clay }]} />
                     </Pressable>
@@ -269,6 +346,7 @@ export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
             <Rule />
             {lessons.map((l, idx) => {
               const open = expanded === l.id;
+              const cellPhotos = photos[l.id] ?? [];
               return (
                 <View key={l.id}>
                   <Pressable
@@ -311,6 +389,31 @@ export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
                             </Text>
                           </View>
                           <Text style={st.missionText}>{l.homework}</Text>
+                        </View>
+                      ) : null}
+
+                      {cellPhotos.length ? (
+                        <View style={{ marginTop: 22 }}>
+                          <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2, marginBottom: 8 }]}>
+                            PHOTOGRAPHS · {cellPhotos.length}
+                          </Text>
+                          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                            {cellPhotos.map((p, i) => (
+                              <Pressable
+                                key={p}
+                                onPress={() => openViewer(cellPhotos, i)}
+                                style={({ pressed }) => [st.stripCell, { opacity: pressed ? 0.75 : 1 }]}
+                              >
+                                {photoUrls[p] ? (
+                                  <Image source={{ uri: photoUrls[p] }} style={st.gridImg} resizeMode="cover" />
+                                ) : (
+                                  <View style={st.gridPending}>
+                                    <Meta style={{ color: C.ink40 }}>{`${i + 1}`.padStart(2, '0')}</Meta>
+                                  </View>
+                                )}
+                              </Pressable>
+                            ))}
+                          </ScrollView>
                         </View>
                       ) : null}
 
@@ -381,6 +484,51 @@ export default function ParentScreen({ onLogout }: { onLogout: () => void }) {
 
         <Colophon note={`PRIVATE · ${name}`} />
       </ScrollView>
+
+      {/* 사진 크게 보기 */}
+      {viewer ? (
+        <View style={st.viewer}>
+          <View style={st.viewerBar}>
+            <Text style={st.viewerMeta}>{`${viewer.index + 1} / ${viewer.paths.length}`}</Text>
+            <TextLink label="닫기" onPress={() => setViewer(null)} color={C.paper} />
+          </View>
+          <Pressable style={{ flex: 1, justifyContent: 'center' }} onPress={() => setViewer(null)}>
+            {photoUrls[viewer.paths[viewer.index]] ? (
+              <Image
+                source={{ uri: photoUrls[viewer.paths[viewer.index]] }}
+                style={st.viewerImg}
+                resizeMode="contain"
+              />
+            ) : (
+              <Text style={st.viewerLoading}>사진을 불러오는 중…</Text>
+            )}
+          </Pressable>
+          {viewer.paths.length > 1 ? (
+            <View style={st.viewerNav}>
+              <Pressable
+                hitSlop={12}
+                onPress={() =>
+                  setViewer({
+                    ...viewer,
+                    index: (viewer.index - 1 + viewer.paths.length) % viewer.paths.length,
+                  })
+                }
+              >
+                <Text style={st.viewerArrow}>‹ 이전</Text>
+              </Pressable>
+              <Text style={st.viewerDots}>
+                {viewer.paths.map((p, i) => (i === viewer.index ? '●' : '○')).join(' ')}
+              </Text>
+              <Pressable
+                hitSlop={12}
+                onPress={() => setViewer({ ...viewer, index: (viewer.index + 1) % viewer.paths.length })}
+              >
+                <Text style={st.viewerArrow}>다음 ›</Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -521,6 +669,67 @@ const st = StyleSheet.create({
   missionText: { fontFamily: F.krSans, fontSize: 12, lineHeight: 20, color: C.ink70 },
   sign: { fontFamily: F.serifItalic, fontSize: 15, color: C.ink55, marginTop: 16 },
   quiet: { fontFamily: F.krSans, fontSize: 12, color: C.ink40, paddingVertical: 30 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 12 },
+  gridCell: {
+    width: '46%',
+    aspectRatio: 1,
+    marginRight: '3%',
+    marginBottom: 10,
+    borderWidth: S.hair,
+    borderColor: C.ruleStrong,
+    backgroundColor: C.paperShade,
+    overflow: 'hidden',
+  },
+  gridImg: { width: '100%', height: '100%' },
+  gridPending: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  gridIndex: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    backgroundColor: 'rgba(250,247,242,0.92)',
+  },
+  hintNote: { fontFamily: F.krSans, fontSize: 10.5, color: C.ink40, marginTop: 2 },
+  noneLine: { fontFamily: F.krSans, fontSize: 11.5, color: C.ink40, paddingVertical: 16 },
+  stripCell: {
+    width: 96,
+    height: 96,
+    marginRight: 8,
+    borderWidth: S.hair,
+    borderColor: C.ruleStrong,
+    backgroundColor: C.paperShade,
+    overflow: 'hidden',
+  },
+  viewer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    zIndex: 40,
+    backgroundColor: '#14120F',
+    paddingHorizontal: 18,
+    paddingTop: Platform.OS === 'web' ? 26 : 54,
+    paddingBottom: 26,
+  },
+  viewerBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  viewerMeta: {
+    fontFamily: F.mono,
+    fontSize: 12,
+    letterSpacing: 1.2,
+    color: 'rgba(250,247,242,0.72)',
+  },
+  viewerImg: { width: '100%', height: '100%' },
+  viewerLoading: {
+    fontFamily: F.krSans,
+    fontSize: 12,
+    color: 'rgba(250,247,242,0.6)',
+    textAlign: 'center',
+  },
+  viewerNav: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingTop: 16 },
+  viewerArrow: { fontFamily: F.krSans, fontSize: 12.5, color: C.paper },
+  viewerDots: { fontFamily: F.sans, fontSize: 7, letterSpacing: 3, color: 'rgba(250,247,242,0.5)' },
   errorText: { fontFamily: F.krSans, fontSize: 12.5, color: C.clay, paddingVertical: 20 },
   pwMsg: {
     fontFamily: F.krSans,
