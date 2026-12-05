@@ -293,6 +293,31 @@ export async function createStudent(input: {
   return student as Student;
 }
 
+/**
+ * 방 정보(아이 이름·나이/반)를 고친다.
+ * 어머님 아이디(parent_username)는 로그인 계정과 묶여 있어 여기서 바꾸지 않는다.
+ */
+export async function updateStudent(
+  studentId: string,
+  input: { name: string; ageLabel: string },
+): Promise<Student> {
+  const name = input.name.trim();
+  const ageLabel = input.ageLabel.trim();
+
+  if (!name) fail('아이 이름을 적어 주세요.');
+  if (name.length > 40) fail('아이 이름은 40자 안으로 적어 주세요.');
+  if (ageLabel.length > 40) fail('나이·반은 40자 안으로 적어 주세요.');
+
+  const { data, error } = await supabase
+    .from('students')
+    .update({ name, age_label: ageLabel || null })
+    .eq('id', studentId)
+    .select()
+    .single();
+  if (error) fail('방 정보를 수정하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+  return data as Student;
+}
+
 export async function deleteStudent(studentId: string) {
   const { data: student } = await supabase
     .from('students')
@@ -352,6 +377,46 @@ export async function createLesson(input: {
     .select()
     .single();
   if (error) fail('수업 기록을 저장하지 못했습니다.');
+  return data as Lesson;
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const checkLessonDate = (raw: string) => {
+  const date = raw.trim();
+  if (!DATE_RE.test(date)) fail('날짜는 2026-12-05처럼 적어 주세요.');
+  const [y, m, d] = date.split('-').map(Number);
+  const parsed = new Date(y, m - 1, d);
+  if (parsed.getFullYear() !== y || parsed.getMonth() !== m - 1 || parsed.getDate() !== d)
+    fail('없는 날짜입니다. 날짜를 다시 확인해 주세요.');
+  return date;
+};
+
+/**
+ * 이미 올린 수업 기록을 고친다. (주제·관찰·미션·핵심 단어·수업 날짜)
+ * 올려 둔 영상·사진은 그대로 두고, 연결된 파일도 건드리지 않는다.
+ */
+export async function updateLesson(
+  lessonId: string,
+  input: { lessonDate: string; title: string; summary: string; homework: string; words: string[] },
+): Promise<Lesson> {
+  const title = input.title.trim();
+  if (!title) fail('오늘의 주제를 적어 주세요.');
+  const lessonDate = checkLessonDate(input.lessonDate);
+
+  const { data, error } = await supabase
+    .from('lessons')
+    .update({
+      lesson_date: lessonDate,
+      title,
+      summary: input.summary.trim() || null,
+      homework: input.homework.trim() || null,
+      words: input.words,
+    })
+    .eq('id', lessonId)
+    .select()
+    .single();
+  if (error) fail('수업 기록을 수정하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
   return data as Lesson;
 }
 

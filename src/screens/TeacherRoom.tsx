@@ -11,6 +11,8 @@ import {
   listLessonPhotos,
   listLessons,
   todayISO,
+  updateLesson,
+  updateStudent,
   uploadLessonPhoto,
   uploadLessonPhotoNative,
   uploadVideo,
@@ -55,6 +57,24 @@ export default function TeacherRoomScreen({
 
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // 방 정보(이름·나이/반) 수정
+  const [editInfo, setEditInfo] = useState(false);
+  const [infoForm, setInfoForm] = useState({ name: '', ageLabel: '' });
+  const [infoMsg, setInfoMsg] = useState('');
+  const [infoSaving, setInfoSaving] = useState(false);
+
+  // 지난 수업 기록 수정
+  const [editLessonId, setEditLessonId] = useState<string | null>(null);
+  const [editLesson, setEditLesson] = useState({
+    lessonDate: '',
+    title: '',
+    words: '',
+    summary: '',
+    homework: '',
+  });
+  const [lessonMsg, setLessonMsg] = useState('');
+  const [lessonSaving, setLessonSaving] = useState(false);
 
   const videoInputRef = useRef<any>(null);
   const photoInputRef = useRef<any>(null);
@@ -267,6 +287,77 @@ export default function TeacherRoomScreen({
     }
   };
 
+  const openInfoEdit = () => {
+    setInfoForm({ name: student?.name ?? '', ageLabel: student?.age_label ?? '' });
+    setInfoMsg('');
+    setEditInfo(true);
+    setEditLessonId(null);
+    setLessonMsg('');
+  };
+
+  const saveInfo = async () => {
+    if (!student || infoSaving) return;
+    setInfoMsg('');
+    setInfoSaving(true);
+    try {
+      const updated = await updateStudent(student.id, infoForm);
+      setStudent(updated);
+      setEditInfo(false);
+      setInfoMsg(`방 정보를 고쳤습니다. ${updated.name}의 어머님 계정에도 바로 보입니다.`);
+      await reload();
+    } catch (e) {
+      setInfoMsg(e instanceof ApiError ? e.message : '방 정보를 수정하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+    } finally {
+      setInfoSaving(false);
+    }
+  };
+
+  const openLessonEdit = (l: Lesson) => {
+    setEditLessonId(l.id);
+    setEditLesson({
+      lessonDate: l.lesson_date,
+      title: l.title,
+      words: (l.words ?? []).join(', '),
+      summary: l.summary ?? '',
+      homework: l.homework ?? '',
+    });
+    setLessonMsg('');
+    setEditInfo(false);
+    setInfoMsg('');
+  };
+
+  const saveLesson = async () => {
+    if (!editLessonId || lessonSaving) return;
+    setLessonMsg('');
+    setLessonSaving(true);
+    try {
+      const updated = await updateLesson(editLessonId, {
+        lessonDate: editLesson.lessonDate,
+        title: editLesson.title,
+        summary: editLesson.summary,
+        homework: editLesson.homework,
+        words: editLesson.words
+          .split(',')
+          .map((w) => w.trim())
+          .filter(Boolean),
+      });
+      setLessons((prev) =>
+        prev
+          .map((x) => (x.id === updated.id ? updated : x))
+          .sort((a, b) =>
+            b.lesson_date.localeCompare(a.lesson_date) ||
+            (b.created_at ?? '').localeCompare(a.created_at ?? ''),
+          ),
+      );
+      setEditLessonId(null);
+      setLessonMsg(`${shortDate(updated.lesson_date)} 수업 기록을 고쳤습니다. 어머님 계정에도 바로 반영됩니다.`);
+    } catch (e) {
+      setLessonMsg(e instanceof ApiError ? e.message : '수업 기록을 수정하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+    } finally {
+      setLessonSaving(false);
+    }
+  };
+
   const removeRoom = async () => {
     if (deleting) return;
     setDeleting(true);
@@ -343,6 +434,61 @@ export default function TeacherRoomScreen({
             다른 아이의 방으로는 복사되지 않습니다.
           </Text>
         </View>
+
+        {/* 방 정보 — 이름·나이/반을 여기서 고친다 */}
+        <View style={s.infoBar}>
+          <View style={{ flex: 1, paddingRight: 12 }}>
+            <Meta style={{ color: C.ink40 }}>
+              {student?.age_label ? student.age_label : '나이 · 반 미기입'} · 어머님 아이디 {student?.parent_username ?? '—'}
+            </Meta>
+            {infoMsg ? <Text style={[s.infoMsg, editInfo ? { color: C.ink55 } : null]}>{infoMsg}</Text> : null}
+          </View>
+          {editInfo ? (
+            <TextLink label="닫기" onPress={() => setEditInfo(false)} color={C.ink40} />
+          ) : (
+            <TextLink label="방 정보 수정" onPress={openInfoEdit} color={C.clay} />
+          )}
+        </View>
+
+        {editInfo ? (
+          <View style={s.infoForm}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2 }]}>EDIT ROOM</Text>
+              <Meta style={{ color: C.ink40 }}>어머님 계정에 바로 반영</Meta>
+            </View>
+            <Field
+              label="아이 이름"
+              placeholder="예: 지우"
+              value={infoForm.name}
+              onChangeText={(t) => {
+                setInfoForm((f) => ({ ...f, name: t }));
+                setInfoMsg('');
+              }}
+            />
+            <Field
+              label="나이 · 반"
+              hint="선택"
+              placeholder="예: 6세 · 화목"
+              value={infoForm.ageLabel}
+              onChangeText={(t) => {
+                setInfoForm((f) => ({ ...f, ageLabel: t }));
+                setInfoMsg('');
+              }}
+            />
+            <View style={s.infoAccount}>
+              <Text style={[eyebrow, { fontSize: 8, letterSpacing: 1.6 }]}>어머님 아이디</Text>
+              <Text style={s.infoAccountValue}>{student?.parent_username ?? '—'}</Text>
+              <Text style={s.infoAccountNote}>
+                로그인 계정과 묶여 있어 여기서는 바꿀 수 없습니다. 아이디를 바꾸려면 방을 새로 만들어 주세요.
+              </Text>
+            </View>
+            <PrimaryButton
+              label={infoSaving ? '저장하는 중…' : '방 정보 저장'}
+              onPress={saveInfo}
+              disabled={infoSaving}
+            />
+          </View>
+        ) : null}
 
         {/* 01 영상 */}
         <View style={{ marginTop: 28, flexDirection: 'row', justifyContent: 'space-between' }}>
@@ -518,6 +664,7 @@ export default function TeacherRoomScreen({
             <Meta style={{ color: C.ink40 }}>{lessons.length}</Meta>
           </View>
           <Rule />
+          {lessonMsg ? <Text style={s.lessonMsg}>{lessonMsg}</Text> : null}
           {loading ? (
             <Text style={s.quiet}>불러오는 중…</Text>
           ) : lessons.length === 0 ? (
@@ -526,6 +673,76 @@ export default function TeacherRoomScreen({
             lessons.map((l) => {
               const n = photoCounts[l.id] ?? 0;
               const marks = [l.video_path ? 'FILM' : '', n ? `PHOTO ${n}` : ''].filter(Boolean);
+
+              if (editLessonId === l.id) {
+                return (
+                  <View key={l.id} style={s.lessonForm}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2 }]}>EDIT RECORD</Text>
+                      <TextLink label="닫기" onPress={() => setEditLessonId(null)} color={C.ink40} />
+                    </View>
+                    <Field
+                      label="수업 날짜"
+                      hint="YYYY-MM-DD"
+                      placeholder="2026-12-05"
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      value={editLesson.lessonDate}
+                      onChangeText={(t) => {
+                        setEditLesson((f) => ({ ...f, lessonDate: t }));
+                        setLessonMsg('');
+                      }}
+                    />
+                    <Field
+                      label="TODAY'S TOPIC"
+                      placeholder="Short a — cat · hat · map"
+                      multiline
+                      minLines={1}
+                      value={editLesson.title}
+                      onChangeText={(t) => {
+                        setEditLesson((f) => ({ ...f, title: t }));
+                        setLessonMsg('');
+                      }}
+                    />
+                    <Field
+                      label="KEY WORDS"
+                      hint="콤마로 구분"
+                      placeholder="cat, hat, map"
+                      autoCapitalize="none"
+                      value={editLesson.words}
+                      onChangeText={(t) => setEditLesson((f) => ({ ...f, words: t }))}
+                    />
+                    <Field
+                      label="OBSERVATION · 성향과 강점"
+                      placeholder="오늘 아이가 보인 장면과 강점"
+                      multiline
+                      value={editLesson.summary}
+                      onChangeText={(t) => setEditLesson((f) => ({ ...f, summary: t }))}
+                    />
+                    <Field
+                      label="HOME MISSION · 5분"
+                      placeholder="집에서 부모님과 해볼 짧은 놀이"
+                      multiline
+                      value={editLesson.homework}
+                      onChangeText={(t) => setEditLesson((f) => ({ ...f, homework: t }))}
+                    />
+                    {marks.length ? (
+                      <Text style={s.lessonKeep}>
+                        {l.video_path ? '영상' : ''}
+                        {l.video_path && n ? '과 ' : ''}
+                        {n ? `사진 ${n}장` : ''}은 그대로 남습니다.
+                      </Text>
+                    ) : null}
+                    {lessonMsg ? <Text style={s.hint}>{lessonMsg}</Text> : null}
+                    <PrimaryButton
+                      label={lessonSaving ? '저장하는 중…' : '수업 기록 저장'}
+                      onPress={saveLesson}
+                      disabled={lessonSaving}
+                    />
+                  </View>
+                );
+              }
+
               return (
                 <View key={l.id}>
                   <View style={s.recordRow}>
@@ -534,6 +751,7 @@ export default function TeacherRoomScreen({
                       <Text style={s.recordMeta}>{marks.length ? marks.join(' · ') : 'NOTE'}</Text>
                     </View>
                     <Text style={s.recordTitle}>{l.title}</Text>
+                    <TextLink label="수정" onPress={() => openLessonEdit(l)} color={C.ink40} />
                   </View>
                   <Rule />
                 </View>
@@ -696,5 +914,70 @@ const s = StyleSheet.create({
   recordMeta: { fontFamily: F.mono, fontSize: 9, color: C.ink40, marginTop: 3 },
   recordTitle: { flex: 1, fontFamily: F.krSans, fontSize: 13, color: C.ink },
   quiet: { fontFamily: F.krSans, fontSize: 11.5, color: C.ink40, paddingVertical: 16 },
+  infoBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 18,
+    paddingTop: 12,
+    borderTopWidth: S.hair,
+    borderTopColor: C.rule,
+  },
+  infoMsg: {
+    fontFamily: F.krSans,
+    fontSize: 11,
+    lineHeight: 17,
+    color: C.sage,
+    marginTop: 4,
+  },
+  infoForm: {
+    borderWidth: S.hair,
+    borderColor: C.ruleStrong,
+    padding: 16,
+    paddingBottom: 18,
+    backgroundColor: C.paperShade,
+    marginTop: 14,
+  },
+  infoAccount: {
+    borderTopWidth: S.hair,
+    borderTopColor: C.rule,
+    paddingTop: 12,
+    marginBottom: 20,
+  },
+  infoAccountValue: {
+    fontFamily: F.mono,
+    fontSize: 12,
+    color: C.ink,
+    marginTop: 4,
+  },
+  infoAccountNote: {
+    fontFamily: F.krSans,
+    fontSize: 10.5,
+    lineHeight: 17,
+    color: C.ink40,
+    marginTop: 5,
+  },
+  lessonForm: {
+    borderWidth: S.hair,
+    borderColor: C.ruleStrong,
+    padding: 16,
+    paddingBottom: 18,
+    backgroundColor: C.paperShade,
+    marginVertical: 12,
+  },
+  lessonMsg: {
+    fontFamily: F.krSans,
+    fontSize: 11.5,
+    lineHeight: 18,
+    color: C.sage,
+    marginTop: 10,
+  },
+  lessonKeep: {
+    fontFamily: F.krSans,
+    fontSize: 10.5,
+    lineHeight: 17,
+    color: C.ink40,
+    marginBottom: 16,
+    marginTop: -4,
+  },
   dangerText: { fontFamily: F.krSans, fontSize: 12, lineHeight: 19, color: C.clay },
 });
