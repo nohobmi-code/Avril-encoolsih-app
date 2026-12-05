@@ -62,6 +62,7 @@ export default function TeacherRoomScreen({
   const [editInfo, setEditInfo] = useState(false);
   const [infoForm, setInfoForm] = useState({ name: '', ageLabel: '' });
   const [infoMsg, setInfoMsg] = useState('');
+  const [infoError, setInfoError] = useState('');
   const [infoSaving, setInfoSaving] = useState(false);
 
   // 지난 수업 기록 수정
@@ -290,14 +291,22 @@ export default function TeacherRoomScreen({
   const openInfoEdit = () => {
     setInfoForm({ name: student?.name ?? '', ageLabel: student?.age_label ?? '' });
     setInfoMsg('');
+    setInfoError('');
     setEditInfo(true);
     setEditLessonId(null);
     setLessonMsg('');
   };
 
+  const closeInfoEdit = () => {
+    setEditInfo(false);
+    setInfoMsg('');
+    setInfoError('');
+  };
+
   const saveInfo = async () => {
     if (!student || infoSaving) return;
     setInfoMsg('');
+    setInfoError('');
     setInfoSaving(true);
     try {
       const updated = await updateStudent(student.id, infoForm);
@@ -306,7 +315,9 @@ export default function TeacherRoomScreen({
       setInfoMsg(`방 정보를 고쳤습니다. ${updated.name}의 어머님 계정에도 바로 보입니다.`);
       await reload();
     } catch (e) {
-      setInfoMsg(e instanceof ApiError ? e.message : '방 정보를 수정하지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+      setInfoError(
+        e instanceof ApiError ? e.message : '방 정보를 수정하지 못했습니다. 잠시 뒤 다시 시도해 주세요.',
+      );
     } finally {
       setInfoSaving(false);
     }
@@ -441,10 +452,10 @@ export default function TeacherRoomScreen({
             <Meta style={{ color: C.ink40 }}>
               {student?.age_label ? student.age_label : '나이 · 반 미기입'} · 어머님 아이디 {student?.parent_username ?? '—'}
             </Meta>
-            {infoMsg ? <Text style={[s.infoMsg, editInfo ? { color: C.ink55 } : null]}>{infoMsg}</Text> : null}
+            {infoMsg ? <Text style={s.infoMsg}>{infoMsg}</Text> : null}
           </View>
           {editInfo ? (
-            <TextLink label="닫기" onPress={() => setEditInfo(false)} color={C.ink40} />
+            <TextLink label="닫기" onPress={closeInfoEdit} color={C.ink40} />
           ) : (
             <TextLink label="방 정보 수정" onPress={openInfoEdit} color={C.clay} />
           )}
@@ -462,7 +473,7 @@ export default function TeacherRoomScreen({
               value={infoForm.name}
               onChangeText={(t) => {
                 setInfoForm((f) => ({ ...f, name: t }));
-                setInfoMsg('');
+                setInfoError('');
               }}
             />
             <Field
@@ -472,7 +483,7 @@ export default function TeacherRoomScreen({
               value={infoForm.ageLabel}
               onChangeText={(t) => {
                 setInfoForm((f) => ({ ...f, ageLabel: t }));
-                setInfoMsg('');
+                setInfoError('');
               }}
             />
             <View style={s.infoAccount}>
@@ -482,6 +493,7 @@ export default function TeacherRoomScreen({
                 로그인 계정과 묶여 있어 여기서는 바꿀 수 없습니다. 아이디를 바꾸려면 방을 새로 만들어 주세요.
               </Text>
             </View>
+            {infoError ? <Text style={s.hint}>{infoError}</Text> : null}
             <PrimaryButton
               label={infoSaving ? '저장하는 중…' : '방 정보 저장'}
               onPress={saveInfo}
@@ -679,7 +691,14 @@ export default function TeacherRoomScreen({
                   <View key={l.id} style={s.lessonForm}>
                     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                       <Text style={[eyebrow, { fontSize: 8.5, letterSpacing: 2 }]}>EDIT RECORD</Text>
-                      <TextLink label="닫기" onPress={() => setEditLessonId(null)} color={C.ink40} />
+                      <TextLink
+                        label="닫기"
+                        onPress={() => {
+                          setEditLessonId(null);
+                          setLessonMsg('');
+                        }}
+                        color={C.ink40}
+                      />
                     </View>
                     <Field
                       label="수업 날짜"
